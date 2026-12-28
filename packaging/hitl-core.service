@@ -1,0 +1,17 @@
+[Unit]
+Description=Universal external HITL core service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/hitl-core/.env
+ExecStart=%h/.local/bin/hitl-core serve
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=hitl-core
+
+[Install]
+WantedBy=default.target

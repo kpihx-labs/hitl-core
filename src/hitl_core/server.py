@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from hitl_sdk import ApprovalError as SdkApprovalError
+from hitl_sdk import ApprovalRequest, AuthVerifier
 
 from .auth import AuthManager, load_policy_file
 from .store import ApprovalError, ApprovalStore, canonical_json
@@ -33,12 +34,15 @@ class HitlHTTPServer(ThreadingHTTPServer):
         store: ApprovalStore,
         token: str,
         auth: AuthManager | None = None,
+        verifier: AuthVerifier | None = None,
     ) -> None:
         super().__init__(server_address, HitlHandler)
         self.store = store
         self.token = token
         self.auth = auth if auth is not None else AuthManager(
-            store, load_policy_file(os.environ.get("HITL_AUTH_POLICY_FILE"))
+            store,
+            load_policy_file(os.environ.get("HITL_AUTH_POLICY_FILE")),
+            verifier=verifier,
         )
         self.stop_event = threading.Event()
         self._sse_lock = threading.Lock()
@@ -110,7 +114,9 @@ class HitlHandler(BaseHTTPRequestHandler):
             if method == "POST" and path == "/approvals":
                 if not self._require_auth():
                     return
-                result = self.server.store.create(self._read_json(), self.server.auth)
+                body = self._read_json()
+                self.server.auth.authorize_create(ApprovalRequest.from_dict(body))
+                result = self.server.store.create(body, self.server.auth)
                 body: dict[str, Any] = {
                     "ok": True,
                     "request_id": result["request_id"],
@@ -146,7 +152,11 @@ class HitlHandler(BaseHTTPRequestHandler):
                 if not self._require_auth():
                     return
                 request_id = path[len("/approvals/"):-len("/decision")]
-                result = self.server.store.decide(request_id, self._read_json(), self.server.auth)
+                body = self._read_json()
+                record = self.server.store.get(request_id)
+                if record is not None:
+                    self.server.auth.authorize_decision(record["request"])
+                result = self.server.store.decide(request_id, body, self.server.auth)
                 self._send_json(200, {"ok": True, "status": result["status"]})
                 return
             if method == "GET" and path == "/events":
@@ -257,6 +267,7 @@ def create_server(
     store: ApprovalStore | None = None,
     token: str | None = None,
     auth: AuthManager | None = None,
+    verifier: AuthVerifier | None = None,
 ) -> HitlHTTPServer:
     host = host or os.environ.get("HITL_HOST", "127.0.0.1")
     port = int(port if port is not None else os.environ.get("HITL_PORT", "7678"))
@@ -265,6 +276,7 @@ def create_server(
         store or ApprovalStore(),
         token if token is not None else os.environ.get("HITL_TOKEN", ""),
         auth=auth,
+        verifier=verifier,
     )
 
 

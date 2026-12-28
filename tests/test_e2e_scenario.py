@@ -1,10 +1,9 @@
-"""End-to-end simulation: inbound mail/rules -> dona -> hitl-core -> signed decision."""
+"""End-to-end simulation: inbound event -> policy route -> hitl-core -> signed decision."""
 
 from __future__ import annotations
 
 import json
 import os
-import sys
 import tempfile
 import threading
 import time
@@ -12,21 +11,33 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Any
 
-ROOTS = Path(__file__).resolve().parents[4]
-HITL = ROOTS / "Auth" / "HITL"
-for root in (HITL / "hitl-sdk" / "src",):
-    if root.exists():
-        sys.path.insert(0, str(root))
-sys.path.insert(0, str(ROOTS / "dona"))
-
-from dona.ingress import Ingress  # noqa: E402
-from dona.policy import Policy  # noqa: E402
-from hitl_sdk import ApprovalRequest, ApprovalResponse, ExternalBackend, sign_response  # noqa: E402
-from hitl_core.server import create_server  # noqa: E402
+from hitl_sdk import ApprovalRequest, ApprovalResponse, ExternalBackend, sign_response
+from hitl_core.server import create_server
 
 TOKEN = "e2e-token"
 SECRET = "e2e-signing-secret"
+
+
+class Ingress:
+    """Tiny agnostic policy router used by this end-to-end scenario."""
+
+    @staticmethod
+    def route(event: dict[str, Any]) -> tuple[str, ApprovalRequest | None]:
+        subject = str(event.get("subject") or "").lower()
+        if subject.startswith("urgent"):
+            req = ApprovalRequest(
+                service="mail-proxy",
+                action="message-send",
+                actor="operator-1",
+                rationale="Urgent message requires human review",
+                payload=dict(event),
+                locked_fields=["from"],
+                risk_level="high",
+            )
+            return "hitl_required", req
+        return "auto_reply", None
 
 
 class EndToEndScenario(unittest.TestCase):
@@ -60,13 +71,11 @@ class EndToEndScenario(unittest.TestCase):
             return json.loads(resp.read().decode())
 
     def test_urgent_mail_full_loop(self):
-        decision = Ingress(Policy.load()).process(
-            "mail",
-            {"from": "sender@example.org", "subject": "URGENT invoice", "body": "Please review now"},
+        decision, req = Ingress.route(
+            {"from": "sender@example.org", "subject": "URGENT invoice", "body": "Please review now"}
         )
-        self.assertEqual(decision.route, "hitl_required")
-        self.assertIsNotNone(decision.event_wake)
-        req = ApprovalRequest.from_dict(decision.approval_request)
+        self.assertEqual(decision, "hitl_required")
+        assert req is not None
         backend = ExternalBackend(self.base, TOKEN, SECRET, timeout=3, poll_interval=0.05)
 
         result: list[ApprovalResponse] = []
@@ -136,9 +145,9 @@ class EndToEndScenario(unittest.TestCase):
         self._post(f"/approvals/{req.request_id}/decision", resp_obj.to_dict(), status=200)
 
     def test_auto_reply_needs_no_hitl(self):
-        policy = Policy.load()
-        decision = Ingress(policy).process("mail", {"from": "a@example.org", "subject": "Ping", "body": "status?"})
-        self.assertEqual(decision.route, "auto_reply")
+        decision, req = Ingress.route({"from": "a@example.org", "subject": "Ping", "body": "status?"})
+        self.assertEqual(decision, "auto_reply")
+        self.assertIsNone(req)
 
     def test_tampered_decision_rejected(self):
         req = ApprovalRequest(service="test", action="send", payload={"to": "a@example.org"}, locked_fields=["to"])

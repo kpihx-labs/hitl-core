@@ -6,7 +6,12 @@ license-files = ["LICENSE"]
 description = "Universal HITL approval daemon: durable queue, HTTP API, SSE stream and CLI"
 requires-python = ">=3.11"
 dependencies = ["hitl-sdk>=0.2.0"]
-authors = [{ name = "KpihX", email = "kapoivha@gmail.com" }]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "pytest-timeout>=2.4.0",
+]
 
 [tool.uv.sources]
 hitl-sdk = { path = "../hitl-sdk" }

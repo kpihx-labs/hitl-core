@@ -82,14 +82,20 @@ class TestAuthPolicy(DaemonTestCase):
         self.assertEqual(events[0]["status"], "approved")
         self.assertEqual(events[0]["response"], response)
 
-    def test_sudo_cache_after_human_approval(self) -> None:
+    def test_explicit_unlock_after_human_approval(self) -> None:
         self.set_policy({"sudo_cache_sec": 300})
         rid = "req-human-approve-0001"
         self.assertEqual(self.create(rid)[0], 201)
         code, _ = self.call("POST", f"/approvals/{rid}/decision", make_response(rid, "approved"))
         self.assertEqual(code, 200)
 
+        # Decisions never open the bypass cache implicitly; unlock is explicit.
         state = self.call("GET", "/auth-policy")[1]
+        self.assertFalse(state["cache_active"])
+        self.assertEqual(self.create("req-unverified-0001")[1].get("bypassed"), None)
+
+        code, state = self.call("POST", "/unlock", {"actor": "agent", "ttl_sec": 300})
+        self.assertEqual(code, 200)
         self.assertTrue(state["cache_active"])
         self.assertEqual(state["cache_actor"], "agent")
 
@@ -108,7 +114,6 @@ class TestAuthPolicy(DaemonTestCase):
         audit = self.audit()
         self.assertIn("auth.unlock", [e["type"] for e in audit])
         unlock = next(e for e in audit if e["type"] == "auth.unlock")
-        self.assertEqual(unlock["source"], "approval")
         self.assertEqual(unlock["actor"], "agent")
         self.assertIn("approval.bypass", [e["type"] for e in audit])
 

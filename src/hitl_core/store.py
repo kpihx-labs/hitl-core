@@ -519,8 +519,6 @@ class ApprovalStore:
         if expired:
             raise ApprovalError("approval request expired", "expired", 410)
         assert result is not None
-        if auth is not None and result["status"] in ("approved", "adjusted"):
-            auth.on_decision(request, result["status"])
         return result
 
     def list_pending(self) -> list[dict[str, Any]]:
